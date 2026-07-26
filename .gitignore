@@ -1,0 +1,3 @@
+node_modules/
+shelfkit/packages/engine/out/
+*.log

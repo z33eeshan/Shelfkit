@@ -1,0 +1,16 @@
+{
+  "name": "shelfkit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One brief in. A complete, coherent, spec-valid, testable Play Store kit out.",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm test --workspace @shelfkit/engine",
+    "typecheck": "npm run typecheck --workspace @shelfkit/engine",
+    "demo": "npm run demo --workspace @shelfkit/engine"
+  },
+  "license": "UNLICENSED"
+}
