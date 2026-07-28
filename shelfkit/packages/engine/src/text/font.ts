@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 import opentype from 'opentype.js';
 
 export type FontWeight = 400 | 500 | 600 | 700 | 900;
@@ -193,73 +194,135 @@ export class FontRegistry {
 }
 
 /**
- * Default face set.
+ * Candidate faces, in preference order per platform.
  *
- * These are the metrically-open faces present on the build image, which keeps
- * the engine runnable with no asset download. A production deployment swaps
- * this for licensed faces; nothing outside this constant assumes these names.
+ * Each logical family lists several concrete files because the engine must run
+ * on whatever machine a user has, not only on the image it was built on. An
+ * earlier version hardcoded Linux paths, which meant `defaultRegistry()` threw
+ * on every Windows and macOS machine and took most of the test suite with it.
+ *
+ * Nothing outside this constant assumes these family names or these files. A
+ * production deployment replaces the whole list with licensed faces it ships
+ * itself, which is the only way to guarantee identical output across machines.
  */
-export const SYSTEM_FACES: FontFace[] = [
+interface FaceCandidate extends Omit<FontFace, 'path'> {
+  /** Absolute paths to try, best first. */
+  paths: string[];
+}
+
+const FACE_CANDIDATES: FaceCandidate[] = [
   {
     family: 'Grotesk',
     weight: 400,
     style: 'normal',
-    path: '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
     category: 'sans',
     scripts: ['latin', 'cyrillic', 'greek'],
+    paths: [
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+      'C:/Windows/Fonts/arial.ttf',
+      'C:/Windows/Fonts/segoeui.ttf',
+      '/System/Library/Fonts/Supplemental/Arial.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    ],
   },
   {
     family: 'Grotesk',
     weight: 700,
     style: 'normal',
-    path: '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
     category: 'sans',
     scripts: ['latin', 'cyrillic', 'greek'],
+    paths: [
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+      'C:/Windows/Fonts/arialbd.ttf',
+      'C:/Windows/Fonts/segoeuib.ttf',
+      '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+    ],
   },
   {
     family: 'Editorial',
     weight: 400,
     style: 'normal',
-    path: '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
     category: 'serif',
     scripts: ['latin', 'cyrillic', 'greek'],
+    paths: [
+      '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
+      'C:/Windows/Fonts/times.ttf',
+      'C:/Windows/Fonts/georgia.ttf',
+      '/System/Library/Fonts/Supplemental/Times New Roman.ttf',
+      '/System/Library/Fonts/Supplemental/Georgia.ttf',
+    ],
   },
   {
     family: 'Editorial',
     weight: 700,
     style: 'normal',
-    path: '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf',
     category: 'serif',
     scripts: ['latin', 'cyrillic', 'greek'],
+    paths: [
+      '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf',
+      'C:/Windows/Fonts/timesbd.ttf',
+      'C:/Windows/Fonts/georgiab.ttf',
+      '/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf',
+      '/System/Library/Fonts/Supplemental/Georgia Bold.ttf',
+    ],
   },
   {
     family: 'Neutral',
     weight: 400,
     style: 'normal',
-    path: '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
     category: 'sans',
     scripts: ['latin', 'cyrillic', 'greek'],
+    paths: [
+      '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
+      'C:/Windows/Fonts/verdana.ttf',
+      'C:/Windows/Fonts/tahoma.ttf',
+      '/System/Library/Fonts/Supplemental/Verdana.ttf',
+    ],
   },
   {
     family: 'Neutral',
     weight: 700,
     style: 'normal',
-    path: '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',
     category: 'sans',
     scripts: ['latin', 'cyrillic', 'greek'],
+    paths: [
+      '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',
+      'C:/Windows/Fonts/verdanab.ttf',
+      'C:/Windows/Fonts/tahomabd.ttf',
+      '/System/Library/Fonts/Supplemental/Verdana Bold.ttf',
+    ],
   },
   {
     family: 'CJK',
     weight: 400,
     style: 'normal',
-    // A single-font .otf, not a .ttc collection — opentype.js cannot parse
-    // collections, and a face that fails to load is worse than one we never
-    // offered, because it fails at render time on a localised export.
-    path: '/usr/share/fonts/opentype/unifont/unifont_jp.otf',
     category: 'sans',
     scripts: ['latin', 'han', 'kana', 'hangul'],
+    // Single-file .otf/.ttf only. opentype.js cannot parse .ttc collections,
+    // which rules out most of the CJK faces Windows and macOS ship — so CJK
+    // coverage is genuinely optional here, and callers must handle its absence
+    // rather than assume it.
+    paths: [
+      '/usr/share/fonts/opentype/unifont/unifont_jp.otf',
+      '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
+      '/usr/share/fonts/truetype/unifont/unifont.ttf',
+    ],
   },
 ];
+
+/**
+ * Extra font directories to scan, as a path-separated list. An escape hatch for
+ * machines whose fonts live somewhere this list does not know about.
+ */
+export const FONT_PATH_ENV = 'SHELFKIT_FONT_PATHS';
+
+function envCandidates(candidate: FaceCandidate): string[] {
+  const raw = process.env[FONT_PATH_ENV];
+  if (!raw) return [];
+  const dirs = raw.split(path.delimiter).filter(Boolean);
+  const names = candidate.paths.map((p) => path.basename(p));
+  return dirs.flatMap((dir) => names.map((name) => path.join(dir, name)));
+}
 
 /**
  * True when the face exists, parses, and can actually be measured and
@@ -282,13 +345,41 @@ export function isFaceUsable(face: FontFace): boolean {
   }
 }
 
+/**
+ * Resolve each candidate to the first file on this machine that actually loads.
+ * Probing beats existence-checking: some fonts parse and then throw during
+ * shaping, and a face that fails mid-render is worse than one never offered.
+ */
+export function discoverFaces(): FontFace[] {
+  const found: FontFace[] = [];
+  for (const candidate of FACE_CANDIDATES) {
+    const { paths, ...rest } = candidate;
+    for (const filePath of [...envCandidates(candidate), ...paths]) {
+      // Store the platform's canonical form. The candidate list is written with
+      // forward slashes so it stays readable, but Windows resolves those to
+      // backslashes — leaving both spellings in play makes any later path
+      // comparison quietly unreliable.
+      const face: FontFace = { ...rest, path: path.normalize(filePath) };
+      if (isFaceUsable(face)) {
+        found.push(face);
+        break;
+      }
+    }
+  }
+  return found;
+}
+
 export function defaultRegistry(): FontRegistry {
   const registry = new FontRegistry();
   // Probe rather than assume. Registering a face we cannot load would push the
   // failure to export time, which is the one place it must never happen.
-  registry.registerAll(SYSTEM_FACES.filter(isFaceUsable));
+  registry.registerAll(discoverFaces());
   if (registry.families().length === 0) {
-    throw new Error('No usable fonts found on this system. Register faces explicitly.');
+    throw new Error(
+      'No usable fonts found on this system. Set ' +
+        FONT_PATH_ENV +
+        ' to a directory containing TrueType/OpenType fonts, or build a FontRegistry and register faces explicitly.',
+    );
   }
   return registry;
 }

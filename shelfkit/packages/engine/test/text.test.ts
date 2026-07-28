@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { defaultRegistry } from '../src/text/font.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  FONT_PATH_ENV,
+  defaultRegistry,
+  discoverFaces,
+  isFaceUsable,
+} from '../src/text/font.js';
 import { charBudget, fitText } from '../src/text/fit.js';
 import { wrap } from '../src/text/measure.js';
 
@@ -133,10 +140,75 @@ describe('glyph coverage', () => {
     expect(grotesk.missingGlyphs('你好').length).toBeGreaterThan(0);
   });
 
-  it('finds a registered face that covers the script', () => {
-    const cjk = fonts.forScript('han');
-    expect(cjk.length).toBeGreaterThan(0);
-    const font = fonts.resolve({ family: cjk[0]!.family });
+  // Skipped rather than failed where no CJK face exists. opentype.js cannot
+  // read .ttc collections, which is the format Windows and macOS ship almost
+  // all their CJK fonts in — so this coverage is genuinely optional, and a
+  // red test on those machines would be reporting the platform, not a defect.
+  const cjkFaces = fonts.forScript('han');
+  it.skipIf(cjkFaces.length === 0)('finds a registered face that covers the script', () => {
+    const font = fonts.resolve({ family: cjkFaces[0]!.family });
     expect(font.missingGlyphs('你好')).toEqual([]);
+  });
+});
+
+describe('cross-platform font discovery', () => {
+  // Regression: the face list once hardcoded Linux paths, so defaultRegistry()
+  // threw on every Windows and macOS machine and took most of the suite with
+  // it. Discovery must resolve against whatever the host actually has.
+  it('resolves every face to a file that exists on this machine', () => {
+    const faces = discoverFaces();
+    expect(faces.length).toBeGreaterThan(0);
+    for (const face of faces) {
+      expect(fs.existsSync(face.path), `${face.family} ${face.weight} -> ${face.path}`).toBe(true);
+    }
+  });
+
+  it('always finds at least one usable text family', () => {
+    // Everything downstream degrades gracefully to a substituted family, but
+    // zero families means the engine cannot render at all.
+    expect(defaultRegistry().families().length).toBeGreaterThan(0);
+  });
+
+  // Regression: paths were stored exactly as written in the candidate list
+  // (forward slashes), while the environment override built them with
+  // path.join (backslashes on Windows). Both name the same file, so discovery
+  // worked — but any comparison between them silently disagreed.
+  it('stores paths in the platform canonical form', () => {
+    for (const face of discoverFaces()) {
+      expect(face.path, `${face.family} ${face.weight}`).toBe(path.normalize(face.path));
+    }
+  });
+
+  it('only registers faces that survive a real measure-and-outline probe', () => {
+    for (const face of discoverFaces()) {
+      expect(isFaceUsable(face), `${face.path} registered but not usable`).toBe(true);
+    }
+  });
+
+  it('lets a machine with fonts elsewhere point the engine at them', () => {
+    const faces = discoverFaces();
+    const sample = faces[0]!;
+    const previous = process.env[FONT_PATH_ENV];
+    try {
+      // A directory that does not contain the expected filenames must not
+      // break discovery — it falls through to the built-in candidates.
+      process.env[FONT_PATH_ENV] = '/nonexistent-font-dir';
+      const stillFound = discoverFaces();
+      expect(stillFound.length).toBe(faces.length);
+
+      // Pointed at a real directory, the override is preferred.
+      // Compare through path.resolve on both sides: on Windows the candidate
+      // list's forward slashes and path.join's backslashes name the same
+      // directory, and a raw string compare would fail on separators alone.
+      const dir = path.dirname(sample.path);
+      process.env[FONT_PATH_ENV] = dir;
+      const overridden = discoverFaces();
+      expect(
+        overridden.some((f) => path.resolve(f.path).startsWith(path.resolve(dir))),
+      ).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env[FONT_PATH_ENV];
+      else process.env[FONT_PATH_ENV] = previous;
+    }
   });
 });

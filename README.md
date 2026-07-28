@@ -21,7 +21,7 @@ npm install
 npm run demo            # full pipeline, writes a store kit + experiment pack to out/
 npm run demo:icons      # Icon Studio: 8 designs, preflight, search-row preview, icon kit
 npm run demo:feature    # Feature graphic: three layouts, preflight, recommendation
-npm test                # 96 tests
+npm test                # 101 tests
 npx tsc --noEmit        # typecheck
 npx tsx src/cli/contact-sheet.ts   # renders frame 1 of all five directions side by side
 ```
@@ -212,6 +212,8 @@ Worth recording, because each was a silent failure:
 | `adaptiveSafeRatio` was 0.66 rather than 66/108 | Adaptive marks sized against the wrong safe circle |
 | Nothing stopped pre-rounded store icons | Baked corners show as dark notches inside Play's own mask |
 | Play's 500px feature-graphic height is not a multiple of the 8px grid | Safe-area height landed off-grid — the same conflict that stalled screenshot preflight. Snapped inward |
+| Font paths were hardcoded to Linux | `defaultRegistry()` threw on every Windows and macOS machine, taking 5 of 8 test files with it. Found by running it on Windows |
+| Discovered paths kept the candidate list's forward slashes | On Windows `path.join` produced backslashes for the same file, so path comparisons disagreed with themselves. Paths are now normalised on store |
 
 ---
 
@@ -237,6 +239,20 @@ guess costs a suggestion rather than a broken frame — but it is not good yet.
 
 ## Fonts
 
-`SYSTEM_FACES` points at metrically-open faces present on the build image so the
-engine runs with no asset download. A production deployment swaps that constant
-for licensed faces; nothing outside it assumes those names.
+`discoverFaces()` resolves each logical family (Grotesk, Editorial, Neutral,
+CJK) against a per-platform list of candidate files, taking the first that
+**parses, measures and outlines** real text — probing, not existence-checking,
+because some fonts parse cleanly and then throw during shaping.
+
+Set `SHELFKIT_FONT_PATHS` to one or more directories if your fonts live
+somewhere the built-in list does not know about.
+
+Two consequences worth stating:
+
+- **CJK coverage is optional.** opentype.js cannot read `.ttc` collections,
+  which is the format Windows and macOS ship nearly all their CJK faces in. The
+  script-coverage test skips rather than fails there — a red test would be
+  reporting the platform, not a defect.
+- **Output is only byte-identical on machines that resolve the same files.**
+  The determinism guarantee holds per-machine. A production deployment ships
+  its own licensed faces, which is the only way to make it hold everywhere.
